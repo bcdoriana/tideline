@@ -1,19 +1,24 @@
 # tideline
 
+**[Play it →](https://bcdoriana.github.io/tideline/)**
+
 A browser game about letting go of things you can't control.
 
 You write a message in wet sand. The sea takes it.
 
 The sea's pace mirrors your own. The faster and more urgently you draw, the sooner
-the next wave arrives and the further up the beach it reaches. Slow down — or stop
-and simply watch — and the water goes out, and leaves your writing alone for longer.
+the next wave arrives and the harder it comes. Slow down — or stop and simply watch —
+and the water goes out, and you get longer before it returns.
 
-There is no score, no timer and no way to lose. You stop when you are ready.
+Every wave reaches you in the end. You cannot keep what you wrote by being quick, and
+you were never going to. There is no score, no timer and no way to lose. You stop when
+you are ready.
 
 ## Running it
 
-Open `index.html` in a browser. One file, no build step, no dependencies. Works with
-a mouse or a touchscreen.
+[Play it in a browser](https://bcdoriana.github.io/tideline/), or clone the repo and
+open `index.html` directly — one file, no build step, no dependencies. Works with a
+mouse or a touchscreen.
 
 ## How it works
 

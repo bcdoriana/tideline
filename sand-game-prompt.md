@@ -30,10 +30,16 @@ Hold one internal value, `urgency`, from 0 to 1:
 
 | urgency 0 (calm) | urgency 1 (urgent) |
 |---|---|
-| ~14s between waves | ~3.5s between waves |
-| water reaches ~35% up the sand | water reaches 100%+ up the sand |
+| ~17s between waves | ~3.5s between waves |
+| the water arrives slowly, and late | it arrives hard, and often |
 | surf quiet and distant | surf loud and close |
 | light warm, wide, golden | light cool, flat, grey |
+
+**Every wave covers all the sand**, right to the bottom of the screen, and what it
+covers it erases completely. Nothing written is permanent and nothing survives by
+being out of reach — what the player's hand changes is how *soon* the water comes
+and how hard it arrives, never whether it reaches them. That is the honest version
+of the idea: you do not get to keep it by being quick, and you were never going to.
 
 Starting numbers to tune from: speed above ~600 px/s begins adding urgency; sustained ~2000 px/s saturates it. Rise rate ~0.8/sec at maximum, decay ~0.18/sec when still.
 
@@ -47,7 +53,7 @@ Because the game is open-ended, the payoff has to be a *state* the player can re
 
 **Low tide.** After a sustained calm stretch, the water pulls genuinely far out. The sound thins. The sky opens up. A message can sit there, whole, for a long time — long enough that the player stops defending it and just looks at it.
 
-**And then: a mark the player has stopped defending should be taken gently.** When they finish writing, lift their hand, and simply watch, the wave that comes should not wipe. It should take the message slowly, from the edges inward, letters softening and filling with water, over a few seconds. Leave a faint ghost of it in the sand for a wave or two afterwards, then let that go too.
+**And then: a mark the player has stopped defending should be taken gently.** When they finish writing, lift their hand and simply watch, the wave that comes should not wipe. Give it a shape of its own: it creeps up the beach, slows as it arrives, and then *dwells* right at the top of the writing — where the sheet of water is thin enough to see straight through — while the letters soften and fill. Only once they are going does it carry on over the rest of the beach. Leave a faint ghost in the sand for a wave or two afterwards, then let that go too.
 
 That is the entire emotional argument of the game, made without a single word: *the thing you stop gripping is the thing you get to watch leave beautifully.* Spend your effort here.
 

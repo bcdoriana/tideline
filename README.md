@@ -10,12 +10,20 @@ and simply watch — and the water goes out, and leaves your writing alone for l
 
 There is no score, no timer and no way to lose. You stop when you are ready.
 
-## Status
-
-Not built yet. [`sand-game-prompt.md`](sand-game-prompt.md) is the design brief the
-game is being built from.
-
 ## Running it
 
-Once built: open `index.html` in a browser. Single file, no build step, no dependencies.
-Works with a mouse or a touchscreen.
+Open `index.html` in a browser. One file, no build step, no dependencies. Works with
+a mouse or a touchscreen.
+
+## How it works
+
+One value, `urgency`, rises with how fast you draw and falls when you are still, and
+it drives the waves, the light and the sound together. Every wave covers the whole
+beach — what your hand changes is how soon it comes and how hard it arrives, never
+whether it reaches you. Leave a message alone long enough and the wave that comes for
+it creeps up, dwells over the writing while the letters soften, and only then goes on.
+
+Every number that decides how it feels is in the `TUNING` block at the top of
+[`index.html`](index.html).
+
+[`sand-game-prompt.md`](sand-game-prompt.md) is the design brief it was built from.

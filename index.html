@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="description" content="Write a message in the sand. The sea takes it." />
+<meta name="theme-color" content="#2f2a26" />
+<title>tideline</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body {
+    height:100%; overflow:hidden; background:#2f2a26;
+    overscroll-behavior:none;
+    -webkit-user-select:none; user-select:none;
+    -webkit-tap-highlight-color:transparent;
+  }
+  #sea { display:block; width:100%; height:100%; touch-action:none; cursor:none; }
+  #sound {
+    position:fixed;
+    right:max(18px, env(safe-area-inset-right));
+    bottom:max(18px, env(safe-area-inset-bottom));
+    width:36px; height:36px; display:grid; place-items:center;
+    background:none; border:0; color:#e8dfcf; opacity:.14; cursor:pointer;
+    transition:opacity .8s ease; -webkit-appearance:none; appearance:none;
+  }
+  #sound:hover, #sound:focus-visible { opacity:.46; outline:none; }
+  #sound svg { width:19px; height:19px; display:block; }
+  #sound .arc { transition:opacity .35s ease; }
+  #sound .slash { opacity:0; transition:opacity .35s ease; }
+  #sound[aria-pressed="true"] .arc { opacity:0; }
+  #sound[aria-pressed="true"] .slash { opacity:1; }
+</style>
+</head>
+<body>
+<canvas id="sea"></canvas>
+<button id="sound" aria-label="Sound" aria-pressed="false" title="Sound">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+    <path d="M4 9.4h3.3L12 5.5v13L7.3 14.6H4z" fill="currentColor" stroke="none"/>
+    <path class="arc" d="M15.5 9.1a4.1 4.1 0 0 1 0 5.8M18.1 6.6a7.6 7.6 0 0 1 0 10.8"/>
+    <path class="slash" d="M16.2 9.2l5.6 5.6M21.8 9.2l-5.6 5.6"/>
+  </svg>
+</button>
+<script>
+(() => {
+'use strict';
+
+/* ===========================================================================
+   tideline — a game about letting go of things you can't control.
+
+   You write a message in wet sand. The sea takes it.
+
+   The sea's pace mirrors your own: one value, `urgency`, rises with how fast
+   you draw and falls when you are still, and it drives the waves, the light
+   and the sound all at once. It forgives as readily as it escalates — that
+   is the whole point, and the reason this isn't a punishment loop.
+
+   There is no score, no timer and no way to lose. You stop when you're ready.
+   =========================================================================== */
+
+
+/* ---------------------------------------------------------------------------
+   TUNING — every number that decides how this feels, in one place.
+   --------------------------------------------------------------------------- */
+const T = {
+  // -- how the sea answers your hand ----------------------------------------
+  speedQuiet:     600,   // px/s — drawing slower than this adds no urgency
+  speedUrgent:   2000,   // px/s — sustained drawing this fast saturates it
+  urgencyRise:    0.80,  // urgency gained per second, at full speed
+  urgencyDecay:   0.18,  // urgency lost per second, when the hand is still
+
+  // -- waves -----------------------------------------------------------------
+  intervalCalm:  17.0,   // seconds between waves at urgency 0
+  intervalRush:   3.5,   // seconds between waves at urgency 1
+  waveDuration:   8.5,   // seconds for one wave to run up and drain back
+  waveRunUp:      0.16,  // fraction of that spent rushing up the beach
+  gentleCreep:    0.32,  // of a let-go wave: creeping up to the writing
+  gentleDwell:    0.56,  // ...dwelling over it until this point
+  gentleCover:    0.66,  // ...then going on over the rest of the beach
+  reachCalm:      1.08,  // a calm wave still covers all the sand, just slowly
+  reachRush:      1.45,  // an urgent one arrives hard and deep
+  reachFloor:     1.04,  // no wave ever stops short of the bottom of the screen
+  restCalm:       0.07,  // where the sea's edge rests at low tide
+  restRush:       0.33,  // where it rests while you are rushing
+  setEvery:          5,  // roughly every Nth wave is a bigger "set" wave
+  setBoost:       1.55,  // how much bigger
+
+  // -- forgiveness: the half that makes this acceptance, not punishment ------
+  calmThreshold:  0.18,  // urgency below this counts as calm
+  calmRise:       0.055, // low tide builds this fast, per second
+  calmFall:       0.26,  // and drains this fast when you rush
+  calmPullBack:   0.10,  // low tide holds the water back a little, never short
+
+  // -- the moment this whole game exists for --------------------------------
+  inkFloor:    0.0009,   // less writing left than this and there is nothing to let go of
+  watchDelay:     2.4,   // seconds of stillness before a mark counts as let go
+  watchSummon:    4.5,   // ...and then the next wave comes within this long
+  gentleErode:    0.44,  // a wave taking a let-go mark erodes this much slower
+  gentleSlow:     1.55,  // ...and takes this much longer over it
+
+  // -- erosion ---------------------------------------------------------------
+  erodeRate:      1.15,  // share of a mark lost per second under the leading edge
+  scrubRate:      2.40,  // ...and per second once it is properly under water
+  scrubDepth:    70.0,   // px behind the edge where the water stops being gentle
+  dryTime:       11.0,   // seconds for wet sand to dry back
+
+  // -- the hand --------------------------------------------------------------
+  markWide:      11.0,   // px — a slow stroke ploughs wide
+  markThin:       3.4,   // px — a fast one scratches thin
+
+  // -- the view --------------------------------------------------------------
+  horizon:        0.13,  // where the sea meets the sky, as a share of height
+};
+
+/* Dusk palette. Nothing here is pure black or pure white. */
+const C = {
+  skyHigh:  [ 58,  62,  74],
+  skyLow:   [150, 123, 106],
+  seaFar:   [ 66,  80,  95],
+  seaNear:  [102, 116, 124],
+  foam:     [224, 214, 197],
+  sandDry:  [170, 152, 132],
+  sandWet:  [ 94,  79,  65],
+  gradeWarm:[238, 176, 112],
+  gradeCool:[ 88, 106, 132],
+};
+
+
+/* ---------------------------------------------------------------------------
+   Small helpers
+   --------------------------------------------------------------------------- */
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp  = (a, b, t) => a + (b - a) * t;
+const smoother = t => { t = clamp(t,0,1); return t*t*t*(t*(t*6-15)+10); };
+const mix = (a, b, t) => [lerp(a[0],b[0],t), lerp(a[1],b[1],t), lerp(a[2],b[2],t)];
+const rgba = (c, a) => 'rgba(' + (c[0]|0) + ',' + (c[1]|0) + ',' + (c[2]|0) + ',' + a + ')';
+function mulberry32(a) {
+  return function() {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+
+/* ---------------------------------------------------------------------------
+   Canvases.  The two mark layers hold everything written in the sand, and
+   are the only thing the water actually erases.
+   --------------------------------------------------------------------------- */
+const cvs = document.getElementById('sea');
+const ctx = cvs.getContext('2d');
+// Two opaque layers: the sand piled along the lip of a groove, and the dark
+// channel itself. Keeping them apart is what stops each new segment of a
+// stroke from burying the one before it. Tint, offset and the shadow of the
+// far wall are applied when they are composited, not when they are drawn.
+let lipC = document.createElement('canvas');
+let lctx = lipC.getContext('2d');
+let inkC = document.createElement('canvas');
+let ictx = inkC.getContext('2d');
+let markScale = 1;           // a fingertip is a fingertip, whatever the window
+let sand  = null;            // pre-rendered sand texture
+let grainPat = null;         // film grain
+let vignette = null;
+
+let W = 0, H = 0, DPR = 1, horizonY = 0;
+const COL = 4;               // width of the per-column strips used for the shore
+let cols = 0;
+let shoreCache, wetFront, wetAmt, foamFront, foamAge;
+let firstBuild = true;
+
+
+/* ---------------------------------------------------------------------------
+   State
+   --------------------------------------------------------------------------- */
+let t = 0;                   // seconds since load
+let urgency = 0;             // 0..1 — the one value the whole world answers to
+let calm = 0;                // 0..1 — builds while you stay slow; pulls the tide out
+let rest = T.restCalm;       // where the sea's edge sits right now
+let reach = T.restCalm;      // how far up the beach the water is, this instant
+let lastReach = T.restCalm;
+let waveEnergy = 0;          // how hard the water is moving, 0..1
+let waves = [];
+let waveTimer = 3.2;         // the first wave comes soon, to take the old message
+let waveCount = 0;
+
+let drawing = false;
+let lastDrawAt = -99;
+let pointerSpeed = 0;
+let hover = null, hoverFade = 0;
+let pts = [];
+
+let markInk = 0, markTopY = -1, probeAt = 0;
+let watching = false;
+
+
+/* ---------------------------------------------------------------------------
+   Build / resize
+   --------------------------------------------------------------------------- */
+function buildSand() {
+  // Rendered at half resolution and scaled up: the softness suits wet sand,
+  // and it keeps a resize from hitching on a large screen.
+  const sw = Math.max(1, Math.ceil(W / 2));
+  const sh = Math.max(1, Math.ceil((H - horizonY) / 2));
+  sand = document.createElement('canvas');
+  sand.width = sw; sand.height = sh;
+  const sc = sand.getContext('2d');
+
+  const img = sc.createImageData(sw, sh);
+  const d = img.data;
+  const rnd = mulberry32(20261208);
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const mottle = Math.sin(x * 0.021 + y * 0.013) * 0.5
+                   + Math.sin(x * 0.0075 - y * 0.031) * 0.5;
+      const shift = mottle * 7.5 + (rnd() - 0.5) * 16;
+      const i = (y * sw + x) * 4;
+      d[i]     = clamp(C.sandDry[0] + shift, 0, 255);
+      d[i + 1] = clamp(C.sandDry[1] + shift * 0.93, 0, 255);
+      d[i + 2] = clamp(C.sandDry[2] + shift * 0.82, 0, 255);
+      d[i + 3] = 255;
+    }
+  }
+  sc.putImageData(img, 0, 0);
+
+  // Faint tide lines left by water that came and went before you got here.
+  sc.lineWidth = 1;
+  for (let k = 0; k < 9; k++) {
+    const y0 = sh * (0.12 + rnd() * 0.85);
+    sc.strokeStyle = 'rgba(120,101,84,' + (0.05 + rnd() * 0.06).toFixed(3) + ')';
+    sc.beginPath();
+    for (let x = 0; x <= sw; x += 6) {
+      const y = y0 + Math.sin(x * 0.03 + k) * 3.5 + Math.sin(x * 0.011 + k * 2) * 6;
+      x ? sc.lineTo(x, y) : sc.moveTo(x, y);
+    }
+    sc.stroke();
+  }
+}
+
+function buildGrain() {
+  const n = 128;
+  const g = document.createElement('canvas');
+  g.width = g.height = n;
+  const gc = g.getContext('2d');
+  const img = gc.createImageData(n, n);
+  const rnd = mulberry32(99);
+  for (let i = 0; i < n * n; i++) {
+    const v = rnd() * 255;
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
+    img.data[i * 4 + 3] = 255;
+  }
+  gc.putImageData(img, 0, 0);
+  grainPat = ctx.createPattern(g, 'repeat');
+}
+
+function buildVignette() {
+  const r = Math.hypot(W, H) * 0.62;
+  vignette = ctx.createRadialGradient(W / 2, H * 0.56, r * 0.32, W / 2, H * 0.56, r);
+  vignette.addColorStop(0, 'rgba(32,28,25,0)');
+  vignette.addColorStop(1, 'rgba(32,28,25,0.42)');
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = Math.max(1, window.innerWidth);
+  H = Math.max(1, window.innerHeight);
+  horizonY = Math.round(H * T.horizon);
+
+  cvs.width  = Math.round(W * DPR);
+  cvs.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  // Carry whatever is written in the sand across the resize.
+  const oldLip = lipC, oldInk = inkC;
+  lipC = document.createElement('canvas');
+  inkC = document.createElement('canvas');
+  lipC.width  = inkC.width  = cvs.width;
+  lipC.height = inkC.height = cvs.height;
+  lctx = lipC.getContext('2d'); ictx = inkC.getContext('2d');
+  for (const c2 of [lctx, ictx]) {
+    c2.setTransform(DPR, 0, 0, DPR, 0, 0);
+    c2.lineCap = 'round'; c2.lineJoin = 'round';
+  }
+  if (oldLip && oldLip.width) lctx.drawImage(oldLip, 0, 0, W, H);
+  if (oldInk && oldInk.width) ictx.drawImage(oldInk, 0, 0, W, H);
+
+  markScale = clamp(Math.min(W, H) / 760, 0.72, 1.7);
+
+  cols = Math.ceil(W / COL) + 1;
+  shoreCache = new Float32Array(cols);
+  wetFront   = new Float32Array(cols).fill(horizonY);
+  wetAmt     = new Float32Array(cols);
+  foamFront  = new Float32Array(cols).fill(horizonY);
+  foamAge    = new Float32Array(cols).fill(99);
+
+  buildSand(); buildGrain(); buildVignette();
+
+  if (firstBuild) { firstBuild = false; leaveOldMessage(); }
+}
+
+
+/* ---------------------------------------------------------------------------
+   Marks in the sand.
+
+   A mark is a groove, not a line: a lip of displaced sand catching the low
+   light on one side, a shadowed far wall, and a darker wet channel between.
+   --------------------------------------------------------------------------- */
+const LIP_COL = 'rgb(238,227,206)';   // sand pushed up, catching the last light
+const INK_COL = 'rgb(56,42,32)';      // the wet channel a fingertip opens
+
+function groove(p0, p1, p2, w) {
+  const m1x = (p0.x + p1.x) / 2, m1y = (p0.y + p1.y) / 2;
+  const m2x = (p1.x + p2.x) / 2, m2y = (p1.y + p2.y) / 2;
+  // Both layers go down fully opaque, so overlapping segments stay flat
+  // instead of stacking into a bright rope. Depth is added in render().
+  const pass = (c2, lw, col) => {
+    c2.beginPath();
+    c2.moveTo(m1x, m1y);
+    c2.quadraticCurveTo(p1.x, p1.y, m2x, m2y);
+    c2.lineWidth = lw; c2.strokeStyle = col; c2.stroke();
+  };
+  pass(lctx, w * 1.80, LIP_COL);
+  pass(ictx, w * 0.95, INK_COL);
+}
+
+/* Somebody was here before you. It teaches the whole premise in one image,
+   with no words, and the first wave takes it. */
+function leaveOldMessage() {
+  const rnd = mulberry32(4821);
+  const y0 = H * (0.52 + rnd() * 0.12);
+  let x = W * 0.16;
+  const end = x + W * (0.44 + rnd() * 0.16);
+  let run = [];
+  const flush = () => {
+    for (let i = 1; i < run.length - 1; i++) groove(run[i-1], run[i], run[i+1], 8.5 * markScale);
+    run = [];
+  };
+  while (x < end) {
+    const seg = 14 + rnd() * 21;             // one letter-ish
+    const h   = 8 + rnd() * 26;
+    const dir = rnd() < 0.72 ? 1 : -0.55;    // mostly up; now and then a descender
+    for (let k = 0; k <= 7; k++) {
+      const u = k / 7;
+      run.push({
+        x: x + seg * u,
+        y: y0 - Math.sin(u * Math.PI) * h * dir + (rnd() - 0.5) * 2.2
+      });
+    }
+    x += seg;                                // letters meet on the baseline
+    if (rnd() < 0.13) { x += 15 + rnd() * 18; flush(); }   // a gap between words
+  }
+  flush();
+
+  // ...and it is already most of the way gone.
+  const blobs = [];
+  for (let i = 0; i < 26; i++) {
+    blobs.push([W * (0.12 + rnd() * 0.62), y0 + (rnd() - 0.5) * 90,
+                18 + rnd() * 70, 0.3 + rnd() * 0.55]);
+  }
+  for (const c2 of [lctx, ictx]) {
+    c2.save();
+    c2.globalCompositeOperation = 'destination-out';
+    c2.fillStyle = 'rgba(0,0,0,0.45)';
+    c2.fillRect(0, 0, W, H);
+    for (const b of blobs) {
+      const g = c2.createRadialGradient(b[0], b[1], 0, b[0], b[1], b[2]);
+      g.addColorStop(0, 'rgba(0,0,0,' + b[3] + ')');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      c2.fillStyle = g;
+      c2.fillRect(b[0] - b[2], b[1] - b[2], b[2] * 2, b[2] * 2);
+    }
+    c2.restore();
+  }
+}
+
+
+/* ---------------------------------------------------------------------------
+   The shoreline.  An irregular curve that varies slowly along its length and
+   drifts over time — never a straight edge, never a rectangle wipe.
+   --------------------------------------------------------------------------- */
+function shoreAt(x, r) {
+  const n = Math.sin(x * 0.0042 + t * 0.19) * 0.55
+          + Math.sin(x * 0.0111 - t * 0.31) * 0.28
+          + Math.sin(x * 0.0231 + t * 0.47) * 0.17;
+  return horizonY + r * (H - horizonY) + n * (18 + r * 34);
+}
+
+/* 0 at rest, 1 at the top of the run-up, back to 0 as it drains. Up fast,
+   back slow — the asymmetry is most of why a wave reads as a wave. */
+function waveShape(p, wv) {
+  if (!wv.gentle) {
+    if (p < T.waveRunUp) return 1 - Math.pow(1 - p / T.waveRunUp, 3);
+    return 1 - smoother((p - T.waveRunUp) / (1 - T.waveRunUp));
+  }
+  // The wave that comes for something you have let go of has a shape of its
+  // own: it creeps up and slows as it arrives, then DWELLS right at the top
+  // of the writing, where the water is thin enough to see through. That dwell
+  // is the whole game — the letters soften and fill while you watch, instead
+  // of being wiped. Only then does it go on over the rest of the beach.
+  const h = wv.hold;
+  if (p < T.gentleCreep) return h * (1 - Math.pow(1 - p / T.gentleCreep, 2.4));
+  if (p < T.gentleDwell) return h;
+  if (p < T.gentleCover) return h + (1 - h) * smoother((p - T.gentleDwell) / (T.gentleCover - T.gentleDwell));
+  return 1 - smoother((p - T.gentleCover) / (1 - T.gentleCover));
+}
+
+function spawnWave() {
+  waveCount++;
+  let peak = lerp(T.reachCalm, T.reachRush, urgency) * (1 - calm * T.calmPullBack);
+  let dur  = T.waveDuration;
+  let gentle = false;
+
+  // You finished, lifted your hand and watched. This is the wave that was
+  // waiting for that: it comes far enough to reach what you left, and it
+  // takes it slowly.
+  let hold = 0.5;
+  if (watching && markTopY > 0) {
+    // just far enough to cover the top of what you left, and no further
+    const need = (markTopY - horizonY) / (H - horizonY) + 0.05;
+    peak = Math.max(peak, need + 0.06);
+    hold = need;
+    dur *= T.gentleSlow;
+    gentle = true;
+  } else if (waveCount % T.setEvery === 0) {
+    peak *= T.setBoost;                       // waves come in sets
+  }
+
+  peak = Math.max(peak, T.reachFloor);
+  peak = clamp(peak + (Math.random() - 0.5) * 0.04, rest + 0.03, 1.6);
+  waves.push({ p: 0, dur: dur, peak: peak, gentle: gentle,
+               hold: clamp((hold - rest) / Math.max(peak - rest, 0.01), 0.1, 0.93) });
+  waveTimer = lerp(T.intervalCalm, T.intervalRush, urgency) * (1 + calm * 0.45);
+}
+
+
+/* ---------------------------------------------------------------------------
+   Update
+   --------------------------------------------------------------------------- */
+function update(dt) {
+  t += dt;
+
+  // --- the one value everything answers to --------------------------------
+  const speedNorm = clamp((pointerSpeed - T.speedQuiet) / (T.speedUrgent - T.speedQuiet), 0, 1);
+  const rise  = speedNorm * T.urgencyRise;
+  const decay = T.urgencyDecay * (1 - speedNorm);
+  urgency = clamp(urgency + (rise - decay) * dt, 0, 1);
+  if (!drawing) pointerSpeed *= Math.pow(0.02, dt);   // the hand settles
+
+  // --- and the slower one underneath it -----------------------------------
+  calm = clamp(calm + (urgency < T.calmThreshold ? T.calmRise : -T.calmFall) * dt, 0, 1);
+
+  // --- did they let it go? -------------------------------------------------
+  const wasWatching = watching;
+  watching = markInk > T.inkFloor && (t - lastDrawAt) > T.watchDelay && urgency < 0.25 && !drawing;
+  if (watching && !wasWatching) waveTimer = Math.min(waveTimer, T.watchSummon);
+
+  // --- waves ---------------------------------------------------------------
+  waveTimer -= dt;
+  if (waveTimer <= 0) spawnWave();
+
+  rest = lerp(rest, lerp(T.restCalm, T.restRush, urgency), 1 - Math.pow(0.25, dt));
+
+  let r = rest, gentleNow = false;
+  for (let i = waves.length - 1; i >= 0; i--) {
+    const wv = waves[i];
+    wv.p += dt / wv.dur;
+    if (wv.p >= 1) { waves.splice(i, 1); continue; }
+    const contrib = rest + (wv.peak - rest) * waveShape(wv.p, wv);
+    if (contrib > r) { r = contrib; gentleNow = wv.gentle; }
+  }
+  lastReach = reach;
+  reach = r;
+  const dReach = Math.abs(reach - lastReach) / Math.max(dt, 1e-4);
+  waveEnergy = clamp(waveEnergy + (clamp(dReach / 0.9, 0, 1) - waveEnergy) * (1 - Math.pow(0.004, dt)), 0, 1);
+
+  // --- where the water is, column by column -------------------------------
+  for (let i = 0; i < cols; i++) shoreCache[i] = shoreAt(i * COL, reach);
+
+  // --- wet sand, and the foam left at the high-water mark ------------------
+  for (let i = 0; i < cols; i++) {
+    const sy = shoreCache[i];
+    if (sy > wetFront[i]) { wetFront[i] = sy; wetAmt[i] = 1; }
+    else {
+      wetAmt[i] -= dt / T.dryTime;
+      if (wetAmt[i] <= 0) { wetAmt[i] = 0; wetFront[i] = horizonY; }
+    }
+    if (sy > foamFront[i]) { foamFront[i] = sy; foamAge[i] = 0; }
+    else {
+      foamAge[i] += dt;
+      if (foamAge[i] > 3.4) foamFront[i] = horizonY;
+    }
+  }
+
+  // --- erosion -------------------------------------------------------------
+  // Two passes. Under the leading edge a mark only loses a share of itself
+  // each frame, so it softens and fills rather than snapping off. Further
+  // back, where the water is properly over it, it is scrubbed out for good —
+  // what the sea takes, it takes completely.
+  const mul = gentleNow ? T.gentleErode : 1;
+  const edgeA  = clamp(T.erodeRate * mul * (0.55 + 0.45 * waveEnergy) * dt, 0, 1);
+  const scrubA = clamp(T.scrubRate * mul * dt, 0, 1);
+  const depth  = T.scrubDepth * markScale;
+  if (edgeA > 0.0004) {
+    for (const c2 of [lctx, ictx]) {
+      c2.save();
+      c2.globalCompositeOperation = 'destination-out';
+      for (const [alpha, lift] of [[edgeA, 0], [scrubA, depth]]) {
+        c2.beginPath();
+        c2.moveTo(0, 0); c2.lineTo(W, 0);
+        for (let i = cols - 1; i >= 0; i--) c2.lineTo(i * COL, shoreCache[i] - lift);
+        c2.closePath();
+        c2.fillStyle = 'rgba(0,0,0,' + alpha + ')';
+        c2.fill();
+      }
+      c2.restore();
+    }
+  }
+
+  // --- how much is still written, and how far up it goes -------------------
+  if (t - probeAt > 0.4) { probeAt = t; probeMarks(); }
+
+  hoverFade += ((hover && !drawing ? 1 : 0) - hoverFade) * (1 - Math.pow(0.02, dt));
+  updateAudio();
+}
+
+const probe = document.createElement('canvas');
+probe.width = 80; probe.height = 50;
+const pctx = probe.getContext('2d', { willReadFrequently: true });
+function probeMarks() {
+  pctx.clearRect(0, 0, 80, 50);
+  pctx.drawImage(inkC, 0, 0, 80, 50);
+  const d = pctx.getImageData(0, 0, 80, 50).data;
+  let ink = 0, top = 50;
+  for (let y = 0; y < 50; y++) {
+    for (let x = 0; x < 80; x++) {
+      const al = d[(y * 80 + x) * 4 + 3];
+      if (al > 16) { ink += al; if (y < top) top = y; }
+    }
+  }
+  markInk = ink / (80 * 50 * 255);
+  markTopY = top < 50 ? (top / 50) * H : -1;
+}
+
+
+/* ---------------------------------------------------------------------------
+   Render
+   --------------------------------------------------------------------------- */
+function render() {
+  const seaFar  = mix(C.seaFar,  mix(C.seaFar, C.gradeCool, 0.25), urgency);
+  const seaNear = mix(C.seaNear, mix(C.seaNear, C.gradeCool, 0.3), urgency);
+
+  // --- sky ------------------------------------------------------------------
+  const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
+  sky.addColorStop(0, rgba(mix(C.skyHigh, C.gradeCool, urgency * 0.35), 1));
+  sky.addColorStop(1, rgba(mix(C.skyLow, C.gradeCool, urgency * 0.5), 1));
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, horizonY + 1);
+
+  // --- sand, then what is written in it ------------------------------------
+  ctx.drawImage(sand, 0, horizonY, W, H - horizonY);
+
+  // The groove is assembled here, not baked into the layers: sand piled along
+  // the upper edge, the far wall in shadow, then the wet channel between them.
+  const off = markScale;
+  ctx.globalAlpha = 0.30; ctx.drawImage(lipC, -1.4 * off, -1.9 * off, W, H);
+  ctx.globalAlpha = 0.20; ctx.drawImage(inkC,  1.3 * off,  1.7 * off, W, H);
+  ctx.globalAlpha = 0.58; ctx.drawImage(inkC,  0, 0, W, H);
+  ctx.globalAlpha = 1;
+
+  // --- sand the water has been over, drying back ---------------------------
+  for (let i = 0; i < cols; i++) {
+    const w = wetAmt[i];
+    if (w <= 0.012) continue;
+    const sy = shoreCache[i], fr = wetFront[i];
+    if (fr <= sy) continue;
+    ctx.fillStyle = rgba(C.sandWet, 0.40 * w);
+    ctx.fillRect(i * COL, sy, COL, fr - sy);
+  }
+
+  // --- the sea --------------------------------------------------------------
+  let maxShore = 0;
+  for (let i = 0; i < cols; i++) if (shoreCache[i] > maxShore) maxShore = shoreCache[i];
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(0, horizonY - 1); ctx.lineTo(W, horizonY - 1);
+  for (let i = cols - 1; i >= 0; i--) ctx.lineTo(i * COL, shoreCache[i]);
+  ctx.closePath();
+  ctx.clip();
+
+  // Translucent at the leading edge, so a mark shows through the thin sheet
+  // of water for a moment before it goes.
+  const wg = ctx.createLinearGradient(0, horizonY, 0, Math.max(maxShore, horizonY + 24));
+  wg.addColorStop(0,    rgba(seaFar, 0.97));
+  wg.addColorStop(0.45, rgba(seaNear, 0.90));
+  wg.addColorStop(1,    rgba(seaNear, 0.44));
+  ctx.fillStyle = wg;
+  ctx.fillRect(0, horizonY - 2, W, H);
+
+  // Swell catching the last of the light. Broken into patches that fade in
+  // and out, so it reads as water rather than as stripes.
+  const span = Math.max(60, maxShore - horizonY);
+  for (let k = 0; k < 6; k++) {
+    const yy = horizonY + ((k * 53 + t * (7 + k * 3)) % span);
+    const fade = Math.sin(Math.PI * clamp((yy - horizonY) / span, 0, 1)) * (1 - urgency * 0.45);
+    if (fade <= 0.02) continue;
+    const th = 2.5 + k * 1.3;
+    for (let x = 0; x < W; x += 14) {
+      const patch = Math.max(0, Math.sin(x * 0.014 + k * 2.1 + t * 0.25)
+                              * Math.sin(x * 0.0051 - t * 0.17));
+      if (patch < 0.08) continue;
+      const y = yy + Math.sin(x * 0.011 + k + t * 0.35) * 3.5;
+      ctx.fillStyle = rgba(C.foam, 0.055 * patch * fade);
+      ctx.fillRect(x, y, 15, th);
+    }
+  }
+  ctx.restore();
+
+  // --- foam: a live edge, and the lace left at the high-water mark ---------
+  for (let i = 0; i < cols; i++) {
+    const x = i * COL, sy = shoreCache[i];
+    const broken = Math.max(0, Math.sin(x * 0.17 + t * 0.6) * Math.sin(x * 0.071 + 1.3));
+    const edge = (0.22 + 0.62 * waveEnergy) * (0.45 + 0.55 * broken);
+    ctx.fillStyle = rgba(C.foam, clamp(edge, 0, 0.78));
+    ctx.fillRect(x, sy - 3.6, COL, 5.4);
+
+    const age = foamAge[i];
+    if (age < 3.4 && foamFront[i] > sy + 1) {
+      const a = Math.pow(1 - age / 3.4, 1.7) * 0.34 * (0.3 + 0.7 * broken);
+      ctx.fillStyle = rgba(C.foam, a);
+      ctx.fillRect(x, foamFront[i] - 2, COL, 3);
+    }
+  }
+
+  // --- the shadow of your fingertip ----------------------------------------
+  if (hoverFade > 0.01 && hover) {
+    const g = ctx.createRadialGradient(hover.x, hover.y + 2, 0, hover.x, hover.y + 2, 17);
+    g.addColorStop(0, 'rgba(46,36,28,' + (0.30 * hoverFade) + ')');
+    g.addColorStop(1, 'rgba(46,36,28,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(hover.x - 20, hover.y - 18, 40, 40);
+  }
+
+  // --- the light ------------------------------------------------------------
+  // Warm, wide and golden when you are calm. Cool and flat when you are not.
+  const grade = mix(C.gradeWarm, C.gradeCool, urgency);
+  const gg = ctx.createLinearGradient(0, horizonY, 0, H);
+  gg.addColorStop(0, rgba(grade, 0.15 + urgency * 0.06 + calm * 0.05));
+  gg.addColorStop(1, rgba(grade, 0.04));
+  ctx.fillStyle = gg;
+  ctx.fillRect(0, horizonY, W, H - horizonY);
+
+  // --- grain and vignette ---------------------------------------------------
+  ctx.save();
+  ctx.globalAlpha = 0.030;
+  ctx.globalCompositeOperation = 'overlay';
+  ctx.translate((Math.random() * 128) | 0, (Math.random() * 128) | 0);
+  ctx.fillStyle = grainPat;
+  ctx.fillRect(-128, -128, W + 256, H + 256);
+  ctx.restore();
+
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, W, H);
+}
+
+
+/* ---------------------------------------------------------------------------
+   Sound — synthesised, no files.  The sea gets louder and closer in your ears
+   slightly before you consciously notice the waves speeding up.
+   --------------------------------------------------------------------------- */
+let actx = null, master, surfGain, surfFilter, panner, panLFOGain, droneGain;
+let muted = false;
+
+function initAudio() {
+  if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  actx = new AC();
+
+  master = actx.createGain();
+  master.gain.value = 0;
+  master.connect(actx.destination);
+
+  // surf: brown noise through a lowpass that opens as the water gets closer
+  const len = Math.floor(actx.sampleRate * 3);
+  const buf = actx.createBuffer(2, len, actx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buf.getChannelData(ch);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.022 * white) / 1.022;
+      data[i] = last * 3.4;
+    }
+  }
+  const src = actx.createBufferSource();
+  src.buffer = buf; src.loop = true;
+
+  surfFilter = actx.createBiquadFilter();
+  surfFilter.type = 'lowpass'; surfFilter.frequency.value = 420; surfFilter.Q.value = 0.6;
+  surfGain = actx.createGain(); surfGain.gain.value = 0.0001;
+  panner = actx.createStereoPanner ? actx.createStereoPanner() : null;
+
+  src.connect(surfFilter); surfFilter.connect(surfGain);
+  if (panner) { surfGain.connect(panner); panner.connect(master); }
+  else surfGain.connect(master);
+  src.start();
+
+  if (panner) {
+    const lfo = actx.createOscillator();
+    lfo.type = 'sine'; lfo.frequency.value = 0.06;
+    panLFOGain = actx.createGain(); panLFOGain.gain.value = 0.15;
+    lfo.connect(panLFOGain); panLFOGain.connect(panner.pan);
+    lfo.start();
+  }
+
+  // one very low drone underneath, barely there
+  droneGain = actx.createGain(); droneGain.gain.value = 0.03;
+  droneGain.connect(master);
+  [52, 78].forEach((f, i) => {
+    const o = actx.createOscillator();
+    o.type = 'sine'; o.frequency.value = f;
+    const g = actx.createGain(); g.gain.value = i ? 0.35 : 0.6;
+    o.connect(g); g.connect(droneGain); o.start();
+  });
+
+  master.gain.setTargetAtTime(muted ? 0 : 0.85, actx.currentTime, 1.6);
+}
+
+function updateAudio() {
+  if (!actx || actx.state !== 'running') return;
+  const now = actx.currentTime;
+  const closeness = clamp((reach - T.restCalm) / 0.9, 0, 1);
+  const level = (0.035 + 0.40 * waveEnergy + 0.16 * closeness) * (1 - calm * 0.25);
+  surfGain.gain.setTargetAtTime(level, now, 0.14);
+  surfFilter.frequency.setTargetAtTime(360 + urgency * 1500 + waveEnergy * 900, now, 0.22);
+  droneGain.gain.setTargetAtTime(0.026 + calm * 0.028, now, 1.2);
+  if (panLFOGain) panLFOGain.gain.setTargetAtTime(0.14 + urgency * 0.34, now, 0.8);
+}
+
+const soundBtn = document.getElementById('sound');
+soundBtn.addEventListener('click', e => {
+  e.preventDefault();
+  muted = !muted;
+  soundBtn.setAttribute('aria-pressed', String(muted));
+  if (!actx) initAudio();
+  else master.gain.setTargetAtTime(muted ? 0 : 0.85, actx.currentTime, 0.4);
+});
+
+
+/* ---------------------------------------------------------------------------
+   The hand
+   --------------------------------------------------------------------------- */
+function pos(e) {
+  const r = cvs.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top, t: performance.now() / 1000 };
+}
+
+function addPoint(p) {
+  const prev = pts[pts.length - 1];
+  if (prev) {
+    const dist = Math.hypot(p.x - prev.x, p.y - prev.y);
+    const dtp = Math.max(p.t - prev.t, 1 / 240);
+    const inst = dist / dtp;
+    pointerSpeed += (inst - pointerSpeed) * 0.35;      // smoothed, so one jitter can't spike it
+  }
+  pts.push(p);
+  if (pts.length >= 3) {
+    const n = pts.length;
+    const sn = clamp((pointerSpeed - T.speedQuiet) / (T.speedUrgent - T.speedQuiet), 0, 1);
+    groove(pts[n - 3], pts[n - 2], pts[n - 1], lerp(T.markWide, T.markThin, sn) * markScale);
+    lastDrawAt = t;
+  }
+  if (pts.length > 4) pts.shift();
+}
+
+cvs.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  initAudio();
+  drawing = true;
+  pts = [];
+  const p = pos(e);
+  hover = p;
+  addPoint(p); addPoint({ x: p.x + 0.01, y: p.y + 0.01, t: p.t + 0.001 });
+  try { cvs.setPointerCapture(e.pointerId); } catch (_) {}
+});
+
+cvs.addEventListener('pointermove', e => {
+  const p = pos(e);
+  hover = p;
+  if (!drawing) return;
+  e.preventDefault();
+  // every sample the browser collected since the last frame, so a fast
+  // stroke stays a line instead of breaking into dashes
+  let list = [e];
+  if (e.getCoalescedEvents) { try { const c = e.getCoalescedEvents(); if (c && c.length) list = c; } catch (_) {} }
+  for (const ev of list) addPoint(pos(ev));
+});
+
+const endStroke = e => {
+  if (!drawing) return;
+  drawing = false;
+  pts = [];
+  lastDrawAt = t;
+  try { cvs.releasePointerCapture(e.pointerId); } catch (_) {}
+};
+cvs.addEventListener('pointerup', endStroke);
+cvs.addEventListener('pointercancel', endStroke);
+cvs.addEventListener('pointerleave', () => { if (!drawing) hover = null; });
+cvs.addEventListener('contextmenu', e => e.preventDefault());
+
+
+/* ---------------------------------------------------------------------------
+   Loop
+   --------------------------------------------------------------------------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resize, 140);
+});
+document.addEventListener('visibilitychange', () => { last = performance.now(); });
+
+resize();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
